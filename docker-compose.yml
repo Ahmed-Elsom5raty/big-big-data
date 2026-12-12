@@ -1,0 +1,96 @@
+name: bigdata-hdfs-spark
+
+x-hadoop-env: &hadoop-env
+  CORE-SITE.XML_fs.defaultFS: "hdfs://namenode:9000"
+  HDFS-SITE.XML_dfs.namenode.rpc-address: "namenode:9000"
+  HDFS-SITE.XML_dfs.replication: "1"
+  HDFS-SITE.XML_dfs.permissions.enabled: "false"
+  HDFS-SITE.XML_dfs.client.use.datanode.hostname: "true"
+  HDFS_NAMENODE_USER: "root"
+  HDFS_DATANODE_USER: "root"
+
+services:
+  namenode:
+    image: apache/hadoop:3.4.1
+    container_name: namenode
+    hostname: namenode
+    user: root
+    command: ["bash", "-c", "[ -f /hadoop/dfs/name/current/VERSION ] || hdfs namenode -format -force; exec hdfs namenode"]
+    environment:
+      <<: *hadoop-env
+      HDFS-SITE.XML_dfs.namenode.name.dir: "/hadoop/dfs/name"
+    ports:
+      - "127.0.0.1:9870:9870"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - namenode-data:/hadoop/dfs/name
+      - ./data:/input
+    networks: [bigdata]
+
+  datanode:
+    image: apache/hadoop:3.4.1
+    container_name: datanode
+    hostname: datanode
+    user: root
+    command: ["hdfs", "datanode"]
+    environment:
+      <<: *hadoop-env
+      HDFS-SITE.XML_dfs.datanode.data.dir: "/hadoop/dfs/data"
+      HDFS-SITE.XML_dfs.datanode.hostname: "datanode"
+    ports:
+      - "127.0.0.1:9864:9864"
+    volumes:
+      - datanode-data:/hadoop/dfs/data
+    depends_on: [namenode]
+    networks: [bigdata]
+
+  spark-master:
+    image: quay.io/jupyter/pyspark-notebook:spark-3.5.3
+    container_name: spark-master
+    hostname: spark-master
+    command: ["/usr/local/spark/bin/spark-class", "org.apache.spark.deploy.master.Master",
+              "--host", "spark-master", "--port", "7077", "--webui-port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:7077:7077"
+    networks: [bigdata]
+
+  spark-worker:
+    image: quay.io/jupyter/pyspark-notebook:spark-3.5.3
+    container_name: spark-worker
+    hostname: spark-worker
+    command: ["/usr/local/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker",
+              "spark://spark-master:7077", "--webui-port", "8081", "--cores", "2", "--memory", "2g"]
+    environment:
+      SPARK_WORKER_DIR: "/tmp/spark-work"
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - ./data:/home/jovyan/data
+    depends_on: [spark-master, namenode, datanode]
+    networks: [bigdata]
+
+  jupyter:
+    image: quay.io/jupyter/pyspark-notebook:spark-3.5.3
+    container_name: jupyter
+    hostname: jupyter
+    command: ["start-notebook.py", "--IdentityProvider.token=", "--ServerApp.password="]
+    environment:
+      SPARK_MASTER: "spark://spark-master:7077"
+      HDFS_URL: "hdfs://namenode:9000"
+      PYSPARK_PYTHON: "python3"
+    ports:
+      - "127.0.0.1:8888:8888"
+    volumes:
+      - ./notebooks:/home/jovyan/work
+      - ./data:/home/jovyan/data
+    depends_on: [spark-master, spark-worker, namenode, datanode]
+    networks: [bigdata]
+
+volumes:
+  namenode-data:
+  datanode-data:
+
+networks:
+  bigdata:
+    driver: bridge
